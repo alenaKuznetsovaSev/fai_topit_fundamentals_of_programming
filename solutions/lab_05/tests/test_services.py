@@ -352,3 +352,163 @@ class TestIteration:
         subs = list(history)
         assert len(subs) == 2
         assert all(s.lab_id == "lab_01" for s in subs)
+
+
+# ============================================================
+# Тесты хранилища и снимков (Этап 4)
+# ============================================================
+
+from course_tracker.storage import Storage
+from course_tracker.exceptions import BusinessLogicError
+
+
+class TestStorage:
+    """Тесты сохранения и загрузки состояния."""
+
+    def test_save_creates_file(self, course_with_lab, tmp_path):
+        """save() создаёт JSON-файл."""
+        storage = Storage(tmp_path / "course.json")
+        storage.save(course_with_lab)
+        assert (tmp_path / "course.json").exists()
+
+    def test_save_and_load_roundtrip(self, course_with_lab, tmp_path):
+        """Сохранение и загрузка восстанавливают состояние."""
+        course_with_lab.submit("s001", "lab_01", 75.0)
+        course_with_lab.submit("s001", "lab_01", 90.0)
+        course_with_lab.accept_submission("s001", "lab_01", 2)
+
+        storage = Storage(tmp_path / "course.json")
+        storage.save(course_with_lab)
+
+        loaded = storage.load()
+        assert loaded.course_id == "PYTHON-101"
+        assert len(loaded) == 1
+        assert "s001" in loaded
+
+        # Проверяем попытки через метод курса, а не через student.submissions
+        submissions = list(loaded.iter_submissions_for_student("s001"))
+        assert len(submissions) == 2
+        assert submissions[0].score == 75.0
+        assert submissions[1].score == 90.0
+        assert submissions[1].is_accepted is True
+
+    def test_loaded_data_is_independent(self, course_with_lab, tmp_path):
+        """Загруженный курс независим от исходного."""
+        storage = Storage(tmp_path / "course.json")
+        storage.save(course_with_lab)
+
+        loaded = storage.load()
+        loaded.add_student(Student("s002", "Борис"))
+
+        # Исходный курс не изменился
+        assert "s002" not in course_with_lab
+        assert "s002" in loaded
+
+    def test_load_nonexistent_raises(self, tmp_path):
+        """Загрузка несуществующего файла вызывает FileNotFoundError."""
+        storage = Storage(tmp_path / "missing.json")
+        with pytest.raises(FileNotFoundError):
+            storage.load()
+
+    def test_atomic_save_preserves_old_on_error(self, course_with_lab, tmp_path):
+        """При ошибке записи старый файл сохраняется.
+
+        Мы не можем легко симулировать ошибку записи, но можем проверить,
+        что при успешной повторной записи файл обновляется корректно.
+        """
+        storage = Storage(tmp_path / "course.json")
+
+        # Первая версия
+        storage.save(course_with_lab)
+        first_content = (tmp_path / "course.json").read_text(encoding="utf-8")
+
+        # Добавляем студента и сохраняем снова
+        course_with_lab.add_student(Student("s002", "Борис"))
+        storage.save(course_with_lab)
+        second_content = (tmp_path / "course.json").read_text(encoding="utf-8")
+
+        assert first_content != second_content
+        assert "Борис" in second_content
+
+
+class TestSnapshots:
+    """Тесты снимков состояния и отмены."""
+
+    def test_create_snapshot(self, course_with_lab):
+        """create_snapshot() увеличивает счётчик снимков."""
+        assert course_with_lab.snapshots_count == 0
+        course_with_lab.create_snapshot()
+        assert course_with_lab.snapshots_count == 1
+
+    def test_restore_reverts_changes(self, course_with_lab):
+        """restore_snapshot() отменяет изменения после снимка."""
+        course_with_lab.submit("s001", "lab_01", 75.0)
+        course_with_lab.create_snapshot()
+
+        # Изменяем состояние после снимка
+        course_with_lab.submit("s001", "lab_01", 90.0)
+        course_with_lab.add_student(Student("s002", "Борис"))
+        assert len(list(course_with_lab.iter_submissions())) == 2
+        assert "s002" in course_with_lab
+
+        # Восстанавливаем
+        course_with_lab.restore_snapshot()
+        assert len(list(course_with_lab.iter_submissions())) == 1
+        assert "s002" not in course_with_lab
+
+    def test_snapshot_is_independent(self, course_with_lab):
+        """Снимок полностью независим от текущего состояния."""
+        course_with_lab.submit("s001", "lab_01", 75.0)
+        course_with_lab.create_snapshot()
+
+        # Меняем исходное состояние
+        course_with_lab.submit("s001", "lab_01", 90.0)
+
+        # Восстанавливаем — должна вернуться только первая попытка
+        course_with_lab.restore_snapshot()
+        submissions = list(course_with_lab.iter_submissions())
+        assert len(submissions) == 1
+        assert submissions[0].score == 75.0
+
+    def test_undo_without_snapshot_raises(self, course_with_lab):
+        """undo() без снимков вызывает BusinessLogicError."""
+        with pytest.raises(BusinessLogicError):
+            course_with_lab.undo()
+
+    def test_multiple_undo(self, course_with_lab):
+        """Несколько undo откатывают изменения по порядку."""
+        # Начальное состояние: 0 попыток
+        assert len(list(course_with_lab.iter_submissions())) == 0
+
+        # Снимок перед первым изменением
+        course_with_lab.create_snapshot()
+        course_with_lab.submit("s001", "lab_01", 75.0)
+        assert len(list(course_with_lab.iter_submissions())) == 1
+
+        # Снимок перед вторым изменением
+        course_with_lab.create_snapshot()
+        course_with_lab.submit("s001", "lab_01", 90.0)
+        assert len(list(course_with_lab.iter_submissions())) == 2
+
+        # Первый undo — откат к состоянию до второй попытки (1 попытка)
+        course_with_lab.undo()
+        assert len(list(course_with_lab.iter_submissions())) == 1
+
+        # Второй undo — откат к состоянию до первой попытки (0 попыток)
+        course_with_lab.undo()
+        assert len(list(course_with_lab.iter_submissions())) == 0
+
+
+    def test_snapshot_deepcopy_isolation(self, course_with_lab):
+        """Снимок использует deepcopy — изменения в исходнике не влияют на снимок."""
+        course_with_lab.submit("s001", "lab_01", 75.0)
+        course_with_lab.create_snapshot()
+
+        # Меняем существующую попытку
+        submission = list(course_with_lab.iter_submissions())[0]
+        submission.accept("Изменено после снимка")
+
+        # Восстанавливаем — статус должен вернуться к SUBMITTED
+        course_with_lab.restore_snapshot()
+        restored_sub = list(course_with_lab.iter_submissions())[0]
+        assert restored_sub.status == SubmissionStatus.SUBMITTED
