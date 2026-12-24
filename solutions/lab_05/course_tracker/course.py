@@ -1,4 +1,8 @@
-"""Основной сервис приложения — управление курсом."""
+"""Основной сервис приложения — управление курсом.
+
+Этап 3: добавлены генераторы для ленивой итерации по попыткам,
+история попыток как переиспользуемый iterable и поддержка срезов.
+"""
 
 from dataclasses import dataclass, field
 from typing import Optional, Iterator
@@ -12,18 +16,64 @@ from .exceptions import (
 from .models import Student, Laboratory, Submission, SubmissionStatus
 
 
+# ============================================================
+# История попыток сдачи (итерируемый объект)
+# ============================================================
+
+class SubmissionHistory:
+    """История попыток сдачи с фильтрацией.
+
+    Это iterable (не iterator!), поэтому его можно обходить много раз.
+    Каждый вызов iter() создаёт новый генератор.
+
+    Инварианты:
+    - course — существующий курс.
+    - student_id и/или lab_id — опциональные фильтры.
+    """
+
+    def __init__(
+        self,
+        course: "Course",
+        student_id: Optional[str] = None,
+        lab_id: Optional[str] = None,
+    ) -> None:
+        self._course = course
+        self._student_id = student_id
+        self._lab_id = lab_id
+
+    def __iter__(self) -> Iterator[Submission]:
+        """Каждый вызов создаёт новый генератор — повторный обход работает."""
+        for submission in self._course._submissions:
+            if self._student_id and submission.student_id != self._student_id:
+                continue
+            if self._lab_id and submission.lab_id != self._lab_id:
+                continue
+            yield submission
+
+    def __len__(self) -> int:
+        """Количество попыток в истории (ленивый подсчёт)."""
+        return sum(1 for _ in self)
+
+    def __repr__(self) -> str:
+        filters = []
+        if self._student_id:
+            filters.append(f"student={self._student_id!r}")
+        if self._lab_id:
+            filters.append(f"lab={self._lab_id!r}")
+        return f"SubmissionHistory({', '.join(filters)})"
+
+
+# ============================================================
+# Основной сервис
+# ============================================================
+
 @dataclass
 class Course:
     """Учебный курс.
 
     Объединяет студентов, лабораторные работы и попытки сдачи.
     Предоставляет операции регистрации, поиска, сдачи и статистики.
-
-    Инварианты:
-    - Каждый student_id уникален.
-    - Каждый lab_id уникален.
-    - Попытки сдачи связаны с существующими студентами и работами.
-    - Номер попытки для пары (student_id, lab_id) назначается автоматически.
+    Поддерживает итерацию, срезы и специальные методы.
     """
     course_id: str
     _students: dict[str, Student] = field(default_factory=dict, repr=False)
@@ -40,11 +90,6 @@ class Course:
     # ============================================================
 
     def add_student(self, student: Student) -> None:
-        """Регистрирует студента в курсе.
-
-        Raises:
-            DuplicateError: если студент с таким id уже есть.
-        """
         if student.student_id in self._students:
             raise DuplicateError(
                 f"Студент с id {student.student_id!r} уже зарегистрирован"
@@ -52,17 +97,11 @@ class Course:
         self._students[student.student_id] = student
 
     def get_student(self, student_id: str) -> Student:
-        """Возвращает студента по id.
-
-        Raises:
-            NotFoundError: если студент не найден.
-        """
         if student_id not in self._students:
             raise NotFoundError(f"Студент {student_id!r} не найден")
         return self._students[student_id]
 
     def list_students(self, active_only: bool = False) -> list[Student]:
-        """Возвращает список студентов, отсортированный по имени."""
         students = self._students.values()
         if active_only:
             students = [s for s in students if s.is_active]
@@ -71,7 +110,6 @@ class Course:
         return sorted(students, key=lambda s: s.full_name)
 
     def search_students(self, query: str) -> list[Student]:
-        """Ищет студентов по подстроке в имени (без учёта регистра)."""
         query_lower = query.lower()
         return sorted(
             [s for s in self._students.values()
@@ -84,11 +122,6 @@ class Course:
     # ============================================================
 
     def add_laboratory(self, lab: Laboratory) -> None:
-        """Добавляет лабораторную работу.
-
-        Raises:
-            DuplicateError: если работа с таким id уже есть.
-        """
         if lab.lab_id in self._laboratories:
             raise DuplicateError(
                 f"Лабораторная работа с id {lab.lab_id!r} уже существует"
@@ -96,21 +129,14 @@ class Course:
         self._laboratories[lab.lab_id] = lab
 
     def get_laboratory(self, lab_id: str) -> Laboratory:
-        """Возвращает лабораторную работу по id.
-
-        Raises:
-            NotFoundError: если работа не найдена.
-        """
         if lab_id not in self._laboratories:
             raise NotFoundError(f"Лабораторная работа {lab_id!r} не найдена")
         return self._laboratories[lab_id]
 
     def list_laboratories(self) -> list[Laboratory]:
-        """Возвращает список лабораторных работ, отсортированный по id."""
         return sorted(self._laboratories.values(), key=lambda l: l.lab_id)
 
     def search_laboratories(self, query: str) -> list[Laboratory]:
-        """Ищет работы по подстроке в названии, описании или тегах."""
         query_lower = query.lower()
         results = []
         for lab in self._laboratories.values():
@@ -125,21 +151,12 @@ class Course:
     # ============================================================
 
     def submit(
-            self,
-            student_id: str,
-            lab_id: str,
-            score: float,
-            comment: str = "",
+        self,
+        student_id: str,
+        lab_id: str,
+        score: float,
+        comment: str = "",
     ) -> Submission:
-        """Регистрирует попытку сдачи.
-
-        Автоматически назначает номер попытки.
-
-        Raises:
-            NotFoundError: если студент или работа не найдены.
-            BusinessLogicError: если студент деактивирован.
-            ValidationError: если балл вне диапазона.
-        """
         student = self.get_student(student_id)
         lab = self.get_laboratory(lab_id)
 
@@ -153,7 +170,6 @@ class Course:
                 f"Балл {score} вне диапазона [0, {lab.max_score}]"
             )
 
-        # Определяем номер попытки
         attempt = self._next_attempt_number(student_id, lab_id)
 
         submission = Submission(
@@ -168,7 +184,6 @@ class Course:
         return submission
 
     def _next_attempt_number(self, student_id: str, lab_id: str) -> int:
-        """Возвращает следующий номер попытки для пары (student_id, lab_id)."""
         max_attempt = 0
         for sub in self._submissions:
             if sub.student_id == student_id and sub.lab_id == lab_id:
@@ -177,29 +192,22 @@ class Course:
         return max_attempt + 1
 
     def accept_submission(
-            self, student_id: str, lab_id: str, attempt: int, comment: str = ""
+        self, student_id: str, lab_id: str, attempt: int, comment: str = ""
     ) -> Submission:
-        """Принимает попытку сдачи.
-
-        Raises:
-            NotFoundError: если попытка не найдена.
-        """
         submission = self._find_submission(student_id, lab_id, attempt)
         submission.accept(comment)
         return submission
 
     def reject_submission(
-            self, student_id: str, lab_id: str, attempt: int, comment: str = ""
+        self, student_id: str, lab_id: str, attempt: int, comment: str = ""
     ) -> Submission:
-        """Отклоняет попытку сдачи."""
         submission = self._find_submission(student_id, lab_id, attempt)
         submission.reject(comment)
         return submission
 
     def _find_submission(
-            self, student_id: str, lab_id: str, attempt: int
+        self, student_id: str, lab_id: str, attempt: int
     ) -> Submission:
-        """Ищет конкретную попытку сдачи."""
         for sub in self._submissions:
             if (sub.student_id == student_id and
                     sub.lab_id == lab_id and
@@ -210,19 +218,71 @@ class Course:
         )
 
     def get_student_submissions(self, student_id: str) -> list[Submission]:
-        """Возвращает все попытки студента, отсортированные по lab_id и attempt."""
-        self.get_student(student_id)  # проверка существования
+        self.get_student(student_id)
         return sorted(
             [s for s in self._submissions if s.student_id == student_id],
             key=lambda s: (s.lab_id, s.attempt)
         )
 
     # ============================================================
+    # Генераторы для ленивой итерации (Этап 3)
+    # ============================================================
+
+    def iter_submissions(self) -> Iterator[Submission]:
+        """Ленивая итерация по всем попыткам сдачи."""
+        for submission in self._submissions:
+            yield submission
+
+    def iter_submissions_for_student(self, student_id: str) -> Iterator[Submission]:
+        """Ленивая итерация по попыткам конкретного студента."""
+        self.get_student(student_id)  # проверка существования
+        for submission in self._submissions:
+            if submission.student_id == student_id:
+                yield submission
+
+    def iter_submissions_for_lab(self, lab_id: str) -> Iterator[Submission]:
+        """Ленивая итерация по попыткам конкретной работы."""
+        self.get_laboratory(lab_id)
+        for submission in self._submissions:
+            if submission.lab_id == lab_id:
+                yield submission
+
+    def iter_accepted_submissions(self) -> Iterator[Submission]:
+        """Ленивая итерация по принятым попыткам."""
+        for submission in self._submissions:
+            if submission.is_accepted:
+                yield submission
+
+    # ============================================================
+    # История попыток (Этап 3)
+    # ============================================================
+
+    def student_history(self, student_id: str) -> SubmissionHistory:
+        """Возвращает историю попыток студента.
+
+        Поддерживает повторный обход.
+        """
+        self.get_student(student_id)
+        return SubmissionHistory(self, student_id=student_id)
+
+    def lab_history(self, lab_id: str) -> SubmissionHistory:
+        """Возвращает историю попыток по конкретной работе."""
+        self.get_laboratory(lab_id)
+        return SubmissionHistory(self, lab_id=lab_id)
+
+    def combined_history(
+        self, student_id: str, lab_id: str
+    ) -> SubmissionHistory:
+        """Возвращает историю попыток студента по конкретной работе."""
+        self.get_student(student_id)
+        self.get_laboratory(lab_id)
+        return SubmissionHistory(self, student_id=student_id, lab_id=lab_id)
+
+    # ============================================================
     # Статистика
     # ============================================================
 
     def student_average(self, student_id: str) -> Optional[float]:
-        """Средний балл студента по лучшим попыткам. None, если нет сдач."""
         self.get_student(student_id)
         best_by_lab = self._best_submissions_for_student(student_id)
         if not best_by_lab:
@@ -231,7 +291,6 @@ class Course:
         return total / len(best_by_lab)
 
     def student_best_score(self, student_id: str, lab_id: str) -> Optional[float]:
-        """Лучший балл студента по конкретной работе. None, если нет сдач."""
         self.get_student(student_id)
         self.get_laboratory(lab_id)
         best = None
@@ -242,9 +301,8 @@ class Course:
         return best
 
     def _best_submissions_for_student(
-            self, student_id: str
+        self, student_id: str
     ) -> dict[str, Submission]:
-        """Возвращает лучшие попытки студента по каждой работе."""
         best: dict[str, Submission] = {}
         for sub in self._submissions:
             if sub.student_id != student_id:
@@ -254,11 +312,6 @@ class Course:
         return best
 
     def top_students(self, limit: int = 3) -> list[tuple[Student, float]]:
-        """Возвращает топ студентов по среднему баллу.
-
-        Студенты без сдач не учитываются.
-        Возвращает список пар (Student, average_score).
-        """
         students_with_scores = []
         for student in self._students.values():
             if not student.is_active:
@@ -267,14 +320,12 @@ class Course:
             if avg is not None:
                 students_with_scores.append((student, avg))
 
-        # Сортируем по убыванию среднего, при равенстве — по имени
         students_with_scores.sort(
             key=lambda pair: (-pair[1], pair[0].full_name)
         )
         return students_with_scores[:limit]
 
     def missing_laboratories(self, student_id: str) -> list[Laboratory]:
-        """Возвращает список работ, которые студент ещё не сдал (или не принял)."""
         student = self.get_student(student_id)
         submitted_labs = {
             sub.lab_id for sub in self._submissions
@@ -287,7 +338,7 @@ class Course:
         )
 
     # ============================================================
-    # Специальные методы
+    # Специальные методы (расширенные на Этапе 3)
     # ============================================================
 
     def __len__(self) -> int:
@@ -301,6 +352,15 @@ class Course:
     def __iter__(self) -> Iterator[Student]:
         """Обход студентов (в порядке регистрации)."""
         return iter(self._students.values())
+
+    def __getitem__(self, index):
+        """Поддержка срезов для студентов.
+
+        Поддерживает как одиночные индексы (course[0]),
+        так и срезы (course[1:3]).
+        """
+        students = list(self._students.values())
+        return students[index]
 
     def __str__(self) -> str:
         return (
