@@ -512,3 +512,114 @@ class TestSnapshots:
         course_with_lab.restore_snapshot()
         restored_sub = list(course_with_lab.iter_submissions())[0]
         assert restored_sub.status == SubmissionStatus.SUBMITTED
+
+
+# ============================================================
+# Тесты инженерных механизмов (Этап 6)
+# ============================================================
+
+import logging
+import time
+from course_tracker.decorators import timed, logged_call
+
+
+class TestDecorators:
+    """Тесты декораторов."""
+
+    def test_timed_preserves_result(self):
+        """Декоратор @timed не меняет результат функции."""
+
+        @timed
+        def add(a, b):
+            return a + b
+
+        assert add(2, 3) == 5
+
+    def test_timed_preserves_name(self):
+        """Декоратор @timed сохраняет имя функции через functools.wraps."""
+
+        @timed
+        def my_func():
+            pass
+
+        assert my_func.__name__ == "my_func"
+
+    def test_timed_marks_function(self):
+        """Декоратор @timed добавляет атрибут _timed."""
+
+        @timed
+        def my_func():
+            pass
+
+        assert hasattr(my_func, "_timed")
+        assert my_func._timed is True
+
+    def test_timed_propagates_exception(self):
+        """Декоратор @timed пробрасывает исключения."""
+
+        @timed
+        def failing():
+            raise ValueError("oops")
+
+        with pytest.raises(ValueError):
+            failing()
+
+    def test_logged_call_preserves_result(self):
+        """Декоратор @logged_call не меняет результат."""
+
+        @logged_call
+        def multiply(a, b):
+            return a * b
+
+        assert multiply(3, 4) == 12
+
+    def test_timed_actually_measures_time(self, caplog):
+        """Декоратор @timed действительно замеряет время."""
+
+        @timed
+        def slow():
+            time.sleep(0.01)
+            return "done"
+
+        with caplog.at_level(logging.DEBUG):
+            result = slow()
+
+        assert result == "done"
+        # Проверяем, что в логах есть сообщение о времени выполнения
+        assert any("slow() выполнена за" in record.message for record in caplog.records)
+
+
+class TestLogging:
+    """Тесты логирования."""
+
+    def test_add_student_logs(self, course_with_lab, caplog):
+        """Добавление студента логируется."""
+        with caplog.at_level(logging.INFO):
+            course_with_lab.add_student(Student("s002", "Борис Иванов"))
+
+        assert any("Добавлен студент" in record.message for record in caplog.records)
+
+    def test_submit_logs(self, course_with_lab, caplog):
+        """Сдача работы логируется."""
+        with caplog.at_level(logging.INFO):
+            course_with_lab.submit("s001", "lab_01", 75.0)
+
+        assert any("Попытка #1" in record.message for record in caplog.records)
+
+    def test_snapshot_logs(self, course_with_lab, caplog):
+        """Создание снимка логируется."""
+        with caplog.at_level(logging.INFO):
+            course_with_lab.create_snapshot()
+
+        assert any("Снимок #1 создан" in record.message for record in caplog.records)
+
+    def test_storage_save_logs(self, course_with_lab, tmp_path, caplog):
+        """Сохранение в хранилище логируется."""
+        from course_tracker.storage import Storage
+
+        storage = Storage(tmp_path / "course.json")
+        with caplog.at_level(logging.INFO):
+            storage.save(course_with_lab)
+
+        assert any("Сохранение состояния" in record.message for record in caplog.records)
+        assert any("успешно сохранено" in record.message for record in caplog.records)

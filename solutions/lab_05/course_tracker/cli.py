@@ -616,14 +616,28 @@ def cmd_undo(course: Course) -> None:
 
 # ---------- Память ----------
 
-def cmd_memory(course: Course) -> None:
-    """Информация о потреблении памяти."""
+def cmd_memory(course: Course, args: list[str]) -> None:
+    """Информация о потреблении памяти.
+
+    Подкоманды:
+    - memory          — базовая информация
+    - memory profile  — расширенный анализ со сравнением подходов
+    """
     import sys
     import tracemalloc
 
-    tracemalloc.start()
+    mode = args[0] if args else "basic"
 
-    # Подсчёт объектов
+    if mode == "profile":
+        _memory_profile(course)
+    else:
+        _memory_basic(course)
+
+
+def _memory_basic(course: Course) -> None:
+    """Базовый анализ памяти."""
+    import sys
+
     n_students = len(course._students)
     n_labs = len(course._laboratories)
     n_submissions = len(course._submissions)
@@ -640,32 +654,63 @@ def cmd_memory(course: Course) -> None:
     print(f"  _laboratories (dict):  {sys.getsizeof(course._laboratories)} байт")
     print(f"  _submissions (list):   {sys.getsizeof(course._submissions)} байт")
 
-    # Генерируем отчёт через список и через генератор — сравниваем память
-    # Список
+
+def _memory_profile(course: Course) -> None:
+    """Расширенный анализ: сравнение списка и генератора."""
+    import tracemalloc
+
+    print(f"\n{'=' * 60}")
+    print("Профилирование памяти: список vs генератор")
+    print(f"{'=' * 60}")
+
+    # Сценарий A: материализация в список
+    tracemalloc.start()
     report_list = [
         f"{s.student_id}: {course.student_average(s.student_id) or 0:.2f}"
         for s in course._students.values()
     ]
-    current1, peak1 = tracemalloc.get_traced_memory()
+    current_a, peak_a = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
     del report_list
 
-    # Генератор
+    # Сценарий B: генераторное выражение
+    tracemalloc.start()
+
     def gen_report():
         for s in course._students.values():
             yield f"{s.student_id}: {course.student_average(s.student_id) or 0:.2f}"
 
     gen = gen_report()
-    list(gen)  # материализуем
-    current2, peak2 = tracemalloc.get_traced_memory()
-
+    list(gen)  # материализуем для честного сравнения
+    current_b, peak_b = tracemalloc.get_traced_memory()
     tracemalloc.stop()
 
-    print(f"\nСравнение списка и генератора:")
-    print(f"  Список:    пиковая память {peak1 / 1024:.2f} КБ")
-    print(f"  Генератор: пиковая память {peak2 / 1024:.2f} КБ")
-    if peak2 > 0:
-        print(f"  Отношение: {peak1 / peak2:.2f}x")
+    # Сценарий C: итерация без материализации
+    tracemalloc.start()
+    count = 0
+    for line in gen_report():
+        count += 1
+    current_c, peak_c = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
 
+    print(f"\nСценарий A (список):")
+    print(f"  Текущая память: {current_a / 1024:.2f} КБ")
+    print(f"  Пиковая память: {peak_a / 1024:.2f} КБ")
+
+    print(f"\nСценарий B (генератор → список):")
+    print(f"  Текущая память: {current_b / 1024:.2f} КБ")
+    print(f"  Пиковая память: {peak_b / 1024:.2f} КБ")
+
+    print(f"\nСценарий C (чистая итерация генератора):")
+    print(f"  Текущая память: {current_c / 1024:.2f} КБ")
+    print(f"  Пиковая память: {peak_c / 1024:.2f} КБ")
+    print(f"  Обработано строк: {count}")
+
+    if peak_b > 0:
+        ratio = peak_a / peak_b
+        print(f"\nОтношение пиковой памяти (A / B): {ratio:.2f}x")
+        print("Список потребляет больше памяти, потому что хранит все элементы сразу.")
+        print("Генератор выдаёт значения по одному, не накапливая их.")
 
 # ============================================================
 # Главный цикл
@@ -714,7 +759,7 @@ def handle_command(
             case "undo":
                 cmd_undo(course)
             case "memory":
-                cmd_memory(course)
+                cmd_memory(course, args)
             case _:
                 print(f"Неизвестная команда: {command}. Введите help для справки.")
     except CourseTrackerError as e:

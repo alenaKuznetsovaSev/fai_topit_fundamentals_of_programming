@@ -4,6 +4,8 @@
 """
 
 import copy
+import logging
+
 from dataclasses import dataclass, field
 from typing import Optional, Iterator
 
@@ -15,6 +17,7 @@ from .exceptions import (
 )
 from .models import Student, Laboratory, Submission, SubmissionStatus
 
+logger = logging.getLogger(__name__)
 
 # ============================================================
 # История попыток сдачи (итерируемый объект)
@@ -107,6 +110,7 @@ class Course:
                 f"Студент с id {student.student_id!r} уже зарегистрирован"
             )
         self._students[student.student_id] = student
+        logger.info("Добавлен студент: %s (%s)", student.full_name, student.student_id)
 
     def get_student(self, student_id: str) -> Student:
         """Возвращает студента по id.
@@ -222,6 +226,10 @@ class Course:
             comment=comment,
         )
         self._submissions.append(submission)
+        logger.info(
+            "Попытка #%d: %s → %s, %.1f/%.1f",
+            submission.attempt, student_id, lab_id, score, lab.max_score,
+        )
         return submission
 
     def _next_attempt_number(self, student_id: str, lab_id: str) -> int:
@@ -413,6 +421,13 @@ class Course:
             "submissions": copy.deepcopy(self._submissions),
         }
         self._snapshots.append(snapshot)
+        logger.info(
+            "Снимок #%d создан (студентов: %d, работ: %d, попыток: %d)",
+            len(self._snapshots),
+            len(snapshot["students"]),
+            len(snapshot["laboratories"]),
+            len(snapshot["submissions"]),
+        )
 
     def restore_snapshot(self) -> None:
         """Восстанавливает последний снимок.
@@ -426,6 +441,10 @@ class Course:
         self._students = snapshot["students"]
         self._laboratories = snapshot["laboratories"]
         self._submissions = snapshot["submissions"]
+        logger.info(
+            "Снимок восстановлен. Осталось снимков: %d",
+            len(self._snapshots),
+        )
 
     def undo(self) -> None:
         """Отменяет последнее изменение (синоним restore_snapshot)."""

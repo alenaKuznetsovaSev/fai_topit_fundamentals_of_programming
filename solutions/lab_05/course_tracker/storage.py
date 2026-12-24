@@ -5,13 +5,18 @@
 """
 
 import json
+import logging
 import os
 import tempfile
 from datetime import datetime
 from pathlib import Path
 
 from .course import Course
+from .decorators import timed
 from .models import Student, Laboratory, Submission, SubmissionStatus
+
+
+logger = logging.getLogger(__name__)
 
 
 class Storage:
@@ -29,14 +34,14 @@ class Storage:
     def path(self) -> Path:
         return self._path
 
+    @timed
     def save(self, course: Course) -> None:
         """Атомарное сохранение состояния курса в JSON."""
+        logger.info("Сохранение состояния в %s", self._path)
         data = self._serialize(course)
 
-        # Создаём директорию, если её нет
         self._path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Атомарная запись: временный файл в той же директории + replace
         fd, tmp_path = tempfile.mkstemp(
             dir=self._path.parent,
             suffix=".tmp",
@@ -45,24 +50,37 @@ class Storage:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
-            # Атомарная замена: либо полностью новый файл, либо старый
             os.replace(tmp_path, self._path)
+            logger.info(
+                "Состояние успешно сохранено (%d студентов, %d работ, %d попыток)",
+                len(data["students"]),
+                len(data["laboratories"]),
+                len(data["submissions"]),
+            )
         except Exception:
-            # При ошибке — удаляем временный файл
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+            logger.exception("Ошибка при сохранении состояния")
             raise
 
+    @timed
     def load(self) -> Course:
         """Загрузка состояния курса из JSON."""
+        logger.info("Загрузка состояния из %s", self._path)
         with open(self._path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return self._deserialize(data)
+        course = self._deserialize(data)
+        logger.info(
+            "Состояние успешно загружено (%d студентов, %d работ, %d попыток)",
+            len(course),
+            len(course._laboratories),
+            len(course._submissions),
+        )
+        return course
 
     def exists(self) -> bool:
-        """Существует ли файл состояния."""
         return self._path.exists()
 
     # ============================================================
@@ -70,7 +88,6 @@ class Storage:
     # ============================================================
 
     def _serialize(self, course: Course) -> dict:
-        """Сериализация курса в словарь для JSON."""
         return {
             "course_id": course.course_id,
             "students": [
@@ -120,7 +137,6 @@ class Storage:
     # ============================================================
 
     def _deserialize(self, data: dict) -> Course:
-        """Десериализация курса из словаря."""
         course = Course(data["course_id"])
 
         for s_data in data.get("students", []):
