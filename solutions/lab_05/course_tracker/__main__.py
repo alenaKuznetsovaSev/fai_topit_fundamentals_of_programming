@@ -1,11 +1,10 @@
-"""Точка входа в приложение. Пока просто заглушка."""
+"""Точка входа в приложение. Запуск: python -m course_tracker"""
 
-from course_tracker import __version__
+from .cli import main_loop
 
 
 def main() -> None:
-    print(f"CourseTracker {__version__}")
-    print("(Этап 1: модели готовы. Запустите тесты: pytest)")
+    main_loop()
 
 
 if __name__ == "__main__":
